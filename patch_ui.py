@@ -169,6 +169,18 @@ bt = bt.replace(old_hw_fn, new_hw_fn)
 open(bd, "w").write(bt)
 print("binder driver.rs patched (binderfs mount)")
 
+# 9) parcel 头标记：上游用 RECO（恢复版 libbinder 标记），vivo 的
+#    servicemanager 只认系统版 SYST（"Mixing copies of libbinder?" 的根源）
+#    xaga 移植版同样改成 SYST。
+pl = "crates/skyward-binder/src/parcel.rs"
+pt = open(pl).read()
+old_head = 'const HEADER: i32 = i32::from_be_bytes(*b"RECO");'
+new_head = 'const HEADER: i32 = i32::from_be_bytes(*b"SYST");'
+assert old_head in pt, "parcel: HEADER 锚点缺失"
+pt = pt.replace(old_head, new_head)
+open(pl, "w").write(pt)
+print("parcel.rs patched (SYST header)")
+
 # 5) supervise.rs（0.5.1 上游已无此模块）
 sv = "crates/skyward/src/supervise.rs"
 if os.path.exists(sv):
