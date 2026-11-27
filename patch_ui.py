@@ -109,6 +109,66 @@ mt = mt.replace(old_bail, new_bail)
 open(mo, "w").write(mt)
 print("mount.rs patched (create missing homes instead of bail)")
 
+# 8) binder：xaga 同款 binderfs 挂载（vivo 的 recovery 只挂 binderfs 用来重置 data，
+#    节点不全 → servicemanager 与 skyward 各说各话）。把 xaga 的 mount() 搬进来。
+bd = "crates/skyward-binder/src/driver.rs"
+bt = open(bd).read()
+old_use = "use anyhow::{bail, ensure, Context, Result};\nuse std::fs::File;"
+new_use = "use anyhow::{bail, ensure, Context, Result};\nuse std::ffi::CString;\nuse std::fs::File;"
+assert old_use in bt, "binder: use 锚点缺失"
+bt = bt.replace(old_use, new_use)
+old_hw = 'const HARDWARE: [&str; 2] = ["/dev/hwbinder", "/dev/binderfs/hwbinder"];'
+new_hw = old_hw + """
+
+/// Where the binder driver's filesystem is mounted, and the nodes inside it
+/// the drivers are reached by.
+const BINDERFS: &str = "/dev/binderfs";"""
+assert old_hw in bt, "binder: HARDWARE 锚点缺失"
+bt = bt.replace(old_hw, new_hw)
+old_impl = "impl Binder {"
+new_impl = '''/// Mount the binder driver's filesystem where the phone's own init has not,
+/// as some recoveries mount it only to reset the data partition; the nodes
+/// the programs reach the drivers by are made inside it. A filesystem
+/// already mounted is left as it is.
+pub fn mount() -> Result<()> {
+    std::fs::create_dir_all(BINDERFS).with_context(|| format!("make {BINDERFS}"))?;
+    let node = Path::new(BINDERFS).join("binder");
+    if !node.exists() {
+        let c = |text: &str| CString::new(text).expect("a path has no nul in it");
+        let mounted = unsafe { libc::mount(c("binder").as_ptr(), c(BINDERFS).as_ptr(), c("binder").as_ptr(), 0, c("stats=global").as_ptr().cast()) };
+        if mounted != 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::EBUSY) {
+                return Err(e).with_context(|| format!("mount binderfs on {BINDERFS}"));
+            }
+        }
+    }
+    for name in ["binder", "hwbinder", "vndbinder"] {
+        let node = format!("{BINDERFS}/{name}");
+        let target = format!("/dev/{name}");
+        if !Path::new(&target).exists() {
+            std::os::unix::fs::symlink(&node, &target).with_context(|| format!("point {target} at {node}"))?;
+        }
+        let _ = std::fs::set_permissions(&node, std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    }
+    ensure!(Path::new(DEVICE).exists(), "no binder driver at {DEVICE}");
+    Ok(())
+}
+
+impl Binder {'''
+assert old_impl in bt, "binder: impl 锚点缺失"
+bt = bt.replace(old_impl, new_impl, 1)
+old_open = "    pub fn open() -> Result<Binder> {\n        Binder::on(Path::new(DEVICE), None)\n    }"
+new_open = "    pub fn open() -> Result<Binder> {\n        mount()?;\n        Binder::on(Path::new(DEVICE), None)\n    }"
+assert old_open in bt, "binder: open 锚点缺失"
+bt = bt.replace(old_open, new_open)
+old_hw_fn = "    pub fn hardware() -> Result<Binder> {\n        let node = HARDWARE"
+new_hw_fn = "    pub fn hardware() -> Result<Binder> {\n        mount()?;\n        let node = HARDWARE"
+assert old_hw_fn in bt, "binder: hardware 锚点缺失"
+bt = bt.replace(old_hw_fn, new_hw_fn)
+open(bd, "w").write(bt)
+print("binder driver.rs patched (binderfs mount)")
+
 # 5) supervise.rs（0.5.1 上游已无此模块）
 sv = "crates/skyward/src/supervise.rs"
 if os.path.exists(sv):
