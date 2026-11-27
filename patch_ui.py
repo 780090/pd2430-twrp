@@ -76,15 +76,38 @@ t = t.replace("        self.backlight.show(panel)?;",
 open(ui, "w").write(t)
 print("ui.rs patched")
 
-# 6) fstab 路径：0.5.1 只认骁龙 fstab.qcom，加 MTK/vivo 命名
+# 6) fstab 路径：0.5.1 只认骁龙 fstab.qcom；vivo/mtk 的真表在 ramdisk
 fs = "crates/skyward-block/src/fstab.rs"
 ft = open(fs).read()
 old_files = 'pub const FILES: [&str; 2] = ["/vendor/etc/fstab.qcom", "/odm/etc/fstab.qcom"];'
-new_files = 'pub const FILES: [&str; 6] = ["/vendor/etc/fstab.qcom", "/odm/etc/fstab.qcom", "/vendor/etc/fstab.mt6989", "/vendor/etc/fstab.emmc", "/vendor/etc/fstab.enableswap", "/vendor/etc/fstab.postinstall"];'
+new_files = 'pub const FILES: [&str; 4] = ["/vendor/etc/fstab.qcom", "/odm/etc/fstab.qcom", "/first_stage_ramdisk/fstab.mt6989", "/first_stage_ramdisk/fstab.emmc"];'
 assert old_files in ft, "fstab.rs: FILES 锚点缺失"
 ft = ft.replace(old_files, new_files)
 open(fs, "w").write(ft)
-print("fstab.rs patched (MTK/vivo paths)")
+print("fstab.rs patched (ramdisk paths)")
+
+# 7) mount_ro_over：目标文件系统缺挂载点目录时不放弃，尽力补建
+mo = "crates/skyward-block/src/mount.rs"
+mt = open(mo).read()
+old_bail = '''        if let Some((home, _)) = parked.moved.iter().find(|(home, _)| !home.is_dir()) {
+            let home = home.clone();
+            umount(target)?;
+            unpark(parked)?;
+            bail!("{} has no {} to keep the mount there", device.display(), home.display());
+        }
+        unpark(parked)?;
+        Ok(fs)'''
+new_bail = '''        for (home, _) in &parked.moved {
+            let _ = fs::create_dir_all(home);
+        }
+        if let Err(e) = unpark(parked) {
+            eprintln!("unpark after covering {}: {e:#}", target.display());
+        }
+        Ok(fs)'''
+assert old_bail in mt, "mount.rs: bail 锚点缺失"
+mt = mt.replace(old_bail, new_bail)
+open(mo, "w").write(mt)
+print("mount.rs patched (create missing homes instead of bail)")
 
 # 5) supervise.rs（0.5.1 上游已无此模块）
 sv = "crates/skyward/src/supervise.rs"
