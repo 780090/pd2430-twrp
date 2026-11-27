@@ -76,6 +76,16 @@ t = t.replace("        self.backlight.show(panel)?;",
 open(ui, "w").write(t)
 print("ui.rs patched")
 
+# 6) fstab 路径：0.5.1 只认骁龙 fstab.qcom，加 MTK/vivo 命名
+fs = "crates/skyward-block/src/fstab.rs"
+ft = open(fs).read()
+old_files = 'pub const FILES: [&str; 2] = ["/vendor/etc/fstab.qcom", "/odm/etc/fstab.qcom"];'
+new_files = 'pub const FILES: [&str; 6] = ["/vendor/etc/fstab.qcom", "/odm/etc/fstab.qcom", "/vendor/etc/fstab.mt6989", "/vendor/etc/fstab.emmc", "/vendor/etc/fstab.enableswap", "/vendor/etc/fstab.postinstall"];'
+assert old_files in ft, "fstab.rs: FILES 锚点缺失"
+ft = ft.replace(old_files, new_files)
+open(fs, "w").write(ft)
+print("fstab.rs patched (MTK/vivo paths)")
+
 # 5) supervise.rs（0.5.1 上游已无此模块）
 sv = "crates/skyward/src/supervise.rs"
 if os.path.exists(sv):
