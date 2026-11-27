@@ -95,9 +95,13 @@ subs_ui.append((
 
 patch(ui, subs_ui)
 
-# ---- supervise.rs ----
-subs_sv = [(
-    "    let mut light = Backlight::open().ok();",
-    "    let mut light = Backlight::open().ok().flatten();",
-    "supervise-light")]
-patch("crates/skyward/src/supervise.rs", subs_sv)
+# ---- supervise.rs（0.5.1 上游已移除该模块，存在才打） ----
+import os
+if os.path.exists("crates/skyward/src/supervise.rs"):
+    subs_sv = [(
+        "    let mut light = Backlight::open().ok();",
+        "    let mut light = Backlight::open().ok().flatten();",
+        "supervise-light")]
+    patch("crates/skyward/src/supervise.rs", subs_sv)
+else:
+    print("supervise.rs 不存在，跳过（0.5.1 已无监督者模块）")
