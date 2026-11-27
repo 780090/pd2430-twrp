@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""把 xaga 天玑移植的背光方案完整搬进 extra 版 ui.rs（构建时应用）"""
-import re
+"""把 xaga 天玑移植的背光方案搬进 ui.rs（构建时应用，兼容 extra 0.3.1 / 上游 0.5.1）"""
+import os
 
 def patch(path, subs):
     t = open(path).read()
@@ -10,98 +10,78 @@ def patch(path, subs):
     open(path, "w").write(t)
     print(f"{path} patched ({len(subs)} 处)")
 
-# ---- ui.rs ----
 ui = "crates/skyward/src/ui.rs"
-subs_ui = []
+t = open(ui).read()
 
-old_open = '''impl Backlight {
-    pub(crate) fn open() -> Result<Self> {
-        let mut dirs: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
-            .context("read /sys/class/backlight")?
-            .map(|e| e.map(|e| e.path()))
-            .collect::<std::io::Result<_>>()?;
-        dirs.sort();
-        // Qualcomm panels expose panel0-backlight; take it when present.
-        let dir = dirs
+# 0) open() 签名：extra 0.3.1 = pub(crate) fn，上游 0.5.1 = 私有 fn
+sig_pub = "pub(crate) fn open() -> Result<Self> {"
+sig_priv = "fn open() -> Result<Self> {"
+if sig_pub in t:
+    t = t.replace(sig_pub, "fn open() -> Result<Option<Self>> {", 1)
+elif sig_priv in t:
+    t = t.replace(sig_priv, "fn open() -> Result<Option<Self>> {", 1)
+else:
+    raise SystemExit("open() 签名未找到")
+
+# 1) 背光目录选择：回退 LED lcd-backlight + 找不到不致命
+old_dir = """        let dir = dirs
             .iter()
             .find(|d| d.file_name().is_some_and(|n| n == "panel0-backlight"))
             .or(dirs.first())
             .ok_or_else(|| anyhow!("no backlight device"))?
-            .clone();
-        let read = |name: &str| -> Result<u32> {
-            fs::read_to_string(dir.join(name))
-                .with_context(|| format!("read {}/{name}", dir.display()))?
-                .trim()
-                .parse()
-                .with_context(|| format!("parse {name}"))
-        };
-        let top = normal_max(read("max_brightness")?)?;
-        let level = read("brightness")?;
-        Ok(Backlight { path: dir.join("brightness"), top, level })
-    }'''
-new_open = '''impl Backlight {
-    pub(crate) fn open() -> Result<Option<Self>> {
-        let dirs = |folder: &str| -> Result<Vec<PathBuf>> {
-            match fs::read_dir(folder) {
-                Ok(listing) => {
-                    let mut paths = listing.map(|e| e.map(|e| e.path())).collect::<std::io::Result<Vec<_>>>()?;
-                    paths.sort();
-                    Ok(paths)
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-                Err(e) => Err(e).with_context(|| format!("read {folder}")),
-            }
-        };
-        let class = dirs("/sys/class/backlight")?;
-        // Qualcomm panels expose panel0-backlight; take it when present.
-        let dir = class
+            .clone();"""
+new_dir = """        let dir = dirs
             .iter()
             .find(|d| d.file_name().is_some_and(|n| n == "panel0-backlight"))
+            .or(dirs.first())
             .cloned()
-            .or_else(|| class.first().cloned())
             .or_else(|| {
                 // MediaTek's panel backlight is an LED named lcd-backlight.
-                dirs("/sys/class/leds").ok().and_then(|leds| {
-                    leds.into_iter().find(|d| d.file_name().is_some_and(|n| n.to_string_lossy().contains("backlight")))
-                })
+                let leds = match fs::read_dir("/sys/class/leds") {
+                    Ok(listing) => listing.map(|e| e.map(|e| e.path())).collect::<std::io::Result<Vec<_>>>().unwrap_or_default(),
+                    Err(_) => Vec::new(),
+                };
+                leds.into_iter().find(|d| d.file_name().is_some_and(|n| n.to_string_lossy().contains("backlight")))
             });
         let Some(dir) = dir else {
             eprintln!("no backlight device; the panel keeps the light the bootloader gave it");
             return Ok(None);
-        };
-        let read = |name: &str| -> Result<u32> {
-            fs::read_to_string(dir.join(name))
-                .with_context(|| format!("read {}/{name}", dir.display()))?
-                .trim()
-                .parse()
-                .with_context(|| format!("parse {name}"))
-        };
-        let max = read("max_brightness").unwrap_or(255);
+        };"""
+assert old_dir in t, "锚点缺失 [dir]"
+t = t.replace(old_dir, new_dir)
+
+# 2) max_brightness 缺失默认 255；normal_max 失败回退
+old_top = """        let top = normal_max(read("max_brightness")?)?;
+        let level = read("brightness")?;
+        Ok(Backlight { path: dir.join("brightness"), top, level })"""
+new_top = """        let max = read("max_brightness").unwrap_or(255);
         let top = normal_max(max).unwrap_or(max);
         let level = read("brightness")?;
-        Ok(Some(Backlight { path: dir.join("brightness"), top, level }))
-    }'''
-subs_ui.append((old_open, new_open, "open"))
+        Ok(Some(Backlight { path: dir.join("brightness"), top, level }))"""
+assert old_top in t, "锚点缺失 [top]"
+t = t.replace(old_top, new_top)
 
-subs_ui.append(("    backlight: Backlight,", "    backlight: Option<Backlight>,", "field"))
-subs_ui.append((
-    "        if self.backlight.level == 0 && panel.is_some() {",
-    "        if self.backlight.as_ref().is_some_and(|b| b.level == 0) && panel.is_some() {",
-    "level-check"))
-subs_ui.append((
-    "        self.backlight.show(panel)?;",
-    "        if let Some(light) = &mut self.backlight { light.show(panel)?; }",
-    "show"))
+# 3) 字段变 Option
+assert "    backlight: Backlight," in t, "锚点缺失 [field]"
+t = t.replace("    backlight: Backlight,", "    backlight: Option<Backlight>,", 1)
 
-patch(ui, subs_ui)
+# 4) 亮度检查与显示调用适配 Option
+assert "        if self.backlight.level == 0 && panel.is_some() {" in t, "锚点缺失 [level]"
+t = t.replace("        if self.backlight.level == 0 && panel.is_some() {",
+              "        if self.backlight.as_ref().is_some_and(|b| b.level == 0) && panel.is_some() {", 1)
+assert "        self.backlight.show(panel)?;" in t, "锚点缺失 [show]"
+t = t.replace("        self.backlight.show(panel)?;",
+              "        if let Some(light) = &mut self.backlight { light.show(panel)?; }", 1)
 
-# ---- supervise.rs（0.5.1 上游已移除该模块，存在才打） ----
-import os
-if os.path.exists("crates/skyward/src/supervise.rs"):
-    subs_sv = [(
+open(ui, "w").write(t)
+print("ui.rs patched")
+
+# 5) supervise.rs（0.5.1 上游已无此模块）
+sv = "crates/skyward/src/supervise.rs"
+if os.path.exists(sv):
+    patch(sv, [(
         "    let mut light = Backlight::open().ok();",
         "    let mut light = Backlight::open().ok().flatten();",
-        "supervise-light")]
-    patch("crates/skyward/src/supervise.rs", subs_sv)
+        "supervise-light")])
 else:
-    print("supervise.rs 不存在，跳过（0.5.1 已无监督者模块）")
+    print("supervise.rs 不存在，跳过")
