@@ -16,6 +16,19 @@ on early-init
 on init
     setprop sys.usb.controller "11201000.usb0"
     setprop sys.usb.ffs.aio_compat 1
+    # 清 BCB，防止 bootloader 的 boot-fastboot 把 recovery 拐进 fastbootd
+    exec -- /system/bin/dd if=/dev/zero of=/dev/block/by-name/misc bs=4 count=8 seek=512 2>/dev/null
+    exec -- /system/bin/dd if=/dev/zero of=/dev/block/by-name/misc bs=4 count=192 seek=528 2>/dev/null
+    # vivo trustonic 设备节点（major 499，Android 与 recovery 实测同值）
+    mknod /dev/mobicore c 499 0
+    mknod /dev/mobicore-user c 499 1
+    chown system system /dev/mobicore /dev/mobicore-user
+    chmod 0600 /dev/mobicore
+    chmod 0660 /dev/mobicore-user
+    # persist 挂载点（父目录必须先建）
+    mkdir /mnt/vendor 0755 root root
+    mkdir /mnt/vendor/persist 0771 system system
+    mkdir /mnt/vendor/persist/mcRegistry 0771 system system
 
 on post-fs
     start health-hal-2-1
